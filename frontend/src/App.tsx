@@ -41,7 +41,7 @@ interface ApiError {
 }
 
 export default function App() {
-  const [url, setUrl] = useState("https://www.linkedin.com/in/jane-doe");
+  const [url, setUrl] = useState("");
   const [profile, setProfile] = useState<LinkedInProfile | null>(null);
   const [error, setError] = useState<ApiError["error"] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -74,11 +74,7 @@ export default function App() {
   return (
     <main style={{ maxWidth: 720, margin: "40px auto", fontFamily: "system-ui, sans-serif", padding: "0 16px" }}>
       <h1>LinkedIn Profile API - Demo</h1>
-      <p style={{ color: "#555" }}>
-        Paste a LinkedIn profile URL and fetch structured JSON. Runs against fixture data by
-        default (see backend README) - try{" "}
-        <code>https://www.linkedin.com/in/jane-doe</code>.
-      </p>
+      <p style={{ color: "#555" }}>Paste a LinkedIn profile URL and fetch structured JSON.</p>
 
       <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, margin: "24px 0" }}>
         <input
