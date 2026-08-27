@@ -1,76 +1,57 @@
 # LinkedIn Profile API
 
 A small HTTPS API that returns structured JSON (name, headline, experience, education,
-skills, etc.) for a LinkedIn profile. Built as a take-home exercise focused on
-reverse-engineering an undocumented API and making sensible calls about how to do that
-safely.
+skills, etc.) for a LinkedIn profile.
 
 ## What this does, and how
 
-There is no official LinkedIn API for "look up any public profile by URL." LinkedIn's
-self-serve OAuth ("Sign in with LinkedIn") only ever returns the profile of whoever just
-authorized the app - not arbitrary profiles - and the Partner/Marketing APIs require a
-business relationship with LinkedIn and don't cover this use case either.
+There's no official LinkedIn API for "look up any public profile by URL" - OAuth
+("Sign in with LinkedIn") only ever returns the profile of whoever just logged in, and
+the Partner/Marketing APIs require a business relationship with LinkedIn.
 
-The technique used by open-source projects like `linkedin-api` to get around this is to
-call LinkedIn's own internal **Voyager API** - the same endpoints LinkedIn's web client
-uses to render your feed and profile pages - authenticated with a browser session cookie
-(`li_at`) instead of a username/password. This is not a supported integration path: it's
-against LinkedIn's Terms of Service, and LinkedIn actively detects and bans accounts that
-send Voyager traffic that doesn't look like a real browser.
+The technique open-source projects like `linkedin-api` use instead is to call
+LinkedIn's internal **Voyager API** - the same endpoints its web client uses -
+authenticated with a browser session cookie (`li_at`). This isn't a supported
+integration: it's against LinkedIn's ToS, and LinkedIn actively bans accounts sending
+non-browser Voyager traffic.
 
-Given that, this project ships **two separate paths**, and only one of them talks to
-LinkedIn automatically:
+Given that, this project ships two paths:
 
-| Path | Route | What it does | Risk |
-|---|---|---|---|
-| **OAuth (live)** | `GET /auth/linkedin` → `GET /v1/profile/me` | Real "Sign in with LinkedIn" flow. Returns the logged-in user's *own* real profile via LinkedIn's official OpenID Connect endpoint. | None - fully ToS-compliant. |
-| **Fixture-backed lookup (live, demo data)** | `POST /v1/profile` | Accepts any `linkedin.com/in/...` URL and returns structured JSON for that profile, served from realistic fixture data (`backend/tests/fixtures/`), not a live scrape. | None - no LinkedIn calls happen. |
-| **Voyager (reverse-engineered, disabled by default)** | same `POST /v1/profile` route | Would call LinkedIn's internal Voyager API using a session cookie, the same technique `linkedin-api`-style scrapers use. Fully coded (`backend/src/services/linkedinClient.ts`), but gated behind `LIVE_MODE=true` and **off unless you deliberately enable it**. | Real - see [Known limitations](#known-limitations) and [Reverse-engineering findings](#reverse-engineering-findings). |
-
-The deployed/demo URL for this project runs with `LIVE_MODE=false`. Nothing it does by
-default sends automated traffic to LinkedIn or uses a stored session cookie.
+- **`POST /v1/profile`** - accepts any `linkedin.com/in/...` URL, returns structured
+  JSON. By default (`LIVE_MODE=false`) this is served from fixture data, not a live
+  scrape - no LinkedIn traffic. Setting `LIVE_MODE=true` (with a real `LINKEDIN_LI_AT`)
+  switches it to the real Voyager client in `linkedinClient.ts` - written and
+  documented, but off unless deliberately enabled.
+- **`GET /auth/linkedin` → `GET /v1/profile/me`** - a real, live "Sign in with
+  LinkedIn" OAuth flow. Fully ToS-compliant, but only ever returns the logged-in
+  user's own profile, not arbitrary URLs.
 
 ## Reverse-engineering findings
 
-Part of this exercise was investigating how the Voyager approach actually works today.
-Using a real browser session and DevTools' Network tab, here's what I found:
+While investigating the Voyager approach, I captured live traffic from a logged-in
+session:
 
-- The `voyager/api/me` endpoint (current-user identity) is still live and returns
-  standard REST-ish JSON, authenticated via the `li_at` cookie plus a `csrf-token`
-  header that must match the session's `JSESSIONID`. This confirmed the auth pattern
-  older Voyager scrapers document.
-- However, **profile pages themselves no longer appear to hit the classic
-  `voyager/api/identity/profiles/{id}/profileView` REST endpoint** that
-  `linkedin-api`-style libraries target. Instead, navigating to a profile page fires
-  requests like `flagship-web/rsc-action/actions/server-request?sduiid=com.linkedin.sdui.requests.profile.fetch...`,
-  which return a **React Server Components (RSC) flight-stream** payload - numbered
-  component references and hashed client-chunk IDs, not a flat JSON object with
-  profile fields.
-- Properly extracting profile data from that stream would require implementing an RSC
-  flight-protocol decoder to resolve the component tree and locate wherever the actual
-  text content is passed as props - a meaningfully larger task than parsing a REST
-  response, and out of scope for this exercise.
+- `voyager/api/me` is still live, standard JSON, authenticated via the `li_at` cookie
+  plus a `csrf-token` header matching the session's `JSESSIONID` - confirms the auth
+  pattern older Voyager scrapers use.
+- Profile pages themselves, though, no longer seem to hit the classic
+  `voyager/api/identity/profiles/{id}/profileView` REST endpoint. They instead fire
+  requests like `flagship-web/rsc-action/actions/server-request?sduiid=...profile.fetch`,
+  returning a **React Server Components flight-stream** - numbered component
+  references and hashed chunk IDs, not flat profile JSON. Extracting fields from that
+  would need an RSC flight-protocol decoder, out of scope here.
 
-`backend/src/services/linkedinClient.ts` is kept as a documented, best-effort
-implementation of the classic Voyager approach - the auth header construction is
-confirmed correct against a live request, but the endpoint it targets may no longer
-return usable data. It's included to show the approach and the investigation, not
-presented as a verified-working scraper against current LinkedIn.
+`linkedinClient.ts`'s Voyager path reflects this: auth headers are confirmed correct
+against live traffic, but the endpoint it targets may no longer return usable data -
+it's a documented best-effort implementation, not a verified-working scraper.
 
-## API docs
-
-### `POST /v1/profile`
-
-Request:
+## API
 
 ```bash
 curl -X POST http://localhost:3000/v1/profile \
   -H "Content-Type: application/json" \
   -d '{"url": "https://www.linkedin.com/in/jane-doe"}'
 ```
-
-Response (`200 OK`):
 
 ```json
 {
@@ -91,7 +72,7 @@ Response (`200 OK`):
   ],
   "education": [
     {
-      "school": "University of California, Berkeley",
+      "school": "UC Berkeley",
       "degree": "B.S.",
       "fieldOfStudy": "Computer Science",
       "startDate": "2015",
@@ -100,44 +81,36 @@ Response (`200 OK`):
   ],
   "skills": ["TypeScript", "Node.js", "Kubernetes"],
   "certifications": [
-    { "name": "AWS Certified Solutions Architect", "issuer": "Amazon Web Services", "issueDate": "2023-05" }
+    {
+      "name": "AWS Certified Solutions Architect",
+      "issuer": "Amazon Web Services",
+      "issueDate": "2023-05"
+    }
   ],
   "languages": ["English", "Spanish"]
 }
 ```
 
-With `LIVE_MODE=false` (the default), only profiles with a matching fixture in
-`backend/tests/fixtures/` are servable - try
-`https://www.linkedin.com/in/jane-doe`. Any other URL returns `PROFILE_NOT_FOUND`.
+With `LIVE_MODE=false` (default), only fixture profiles in `backend/tests/fixtures/`
+are servable - try `https://www.linkedin.com/in/jane-doe`.
 
-Error responses share a shape:
+Errors share a shape: `{ "error": { "code": "...", "message": "..." } }`.
 
-```json
-{ "error": { "code": "SESSION_EXPIRED", "message": "..." } }
-```
+| Status | Code                | Meaning                                            |
+| ------ | ------------------- | -------------------------------------------------- |
+| 400    | `INVALID_URL`       | `url` missing or not a `linkedin.com/in/...` URL   |
+| 404    | `PROFILE_NOT_FOUND` | No such profile (or fixture)                       |
+| 403    | `PROFILE_PRIVATE`   | Profile exists but is private/limited              |
+| 401    | `SESSION_EXPIRED`   | (Live mode) `li_at` session rejected - refresh it  |
+| 429    | `RATE_LIMITED`      | (Live mode) LinkedIn is rate-limiting this session |
+| 502    | `UPSTREAM_ERROR`    | Unexpected upstream failure                        |
 
-| HTTP status | `code` | Meaning |
-|---|---|---|
-| 400 | `INVALID_URL` | The `url` field is missing or isn't a `linkedin.com/in/...` URL. |
-| 404 | `PROFILE_NOT_FOUND` | No such profile (or, in fixture mode, no fixture for that URL). |
-| 403 | `PROFILE_PRIVATE` | Profile exists but is private/limited - not fully accessible. |
-| 401 | `SESSION_EXPIRED` | (Live mode only) The `li_at` session was rejected. Refresh `LINKEDIN_LI_AT`. |
-| 429 | `RATE_LIMITED` | (Live mode only) LinkedIn is rate-limiting this session. |
-| 502 | `UPSTREAM_ERROR` | Unexpected upstream failure. |
+Successful responses are cached in-memory per URL for 30 minutes (`CACHE_TTL_MS`).
 
-Successful responses are cached in-memory per URL for 30 minutes
-(`CACHE_TTL_MS`), so repeat lookups don't re-hit the data source.
-
-### `GET /auth/linkedin` and `GET /v1/profile/me`
-
-Real, live OAuth flow. Visit `/auth/linkedin` in a browser to sign in with LinkedIn;
-you'll be redirected back and `/v1/profile/me` will return your own profile (name,
-picture) via LinkedIn's official OpenID Connect `userinfo` endpoint. This path only
-ever returns the logged-in user's own data - it cannot look up other profiles.
+`GET /auth/linkedin` starts the OAuth flow; `GET /v1/profile/me` returns the logged-in
+user's own profile afterward.
 
 ## Setup
-
-### Backend
 
 ```bash
 cd backend
@@ -146,99 +119,41 @@ cp .env.example .env
 npm run dev   # http://localhost:3000
 ```
 
-By default (`LIVE_MODE=false`), no LinkedIn credentials are required - the fixture path
-and OAuth path (once configured) both work out of the box.
+No LinkedIn credentials are required by default. To enable OAuth, create an app at
+<https://www.linkedin.com/developers/apps>, add
+`http://localhost:3000/auth/linkedin/callback` as a redirect URL, request the
+`openid profile email` scopes, and put the Client ID/Secret in `.env`.
 
-**To enable the OAuth ("Sign in with LinkedIn") path:**
+To enable the Voyager path (`LIVE_MODE=true`) - only if you accept the risk in
+[Known limitations](#known-limitations) - log into LinkedIn, open DevTools →
+Application → Cookies → `linkedin.com`, copy the `li_at` value into
+`LINKEDIN_LI_AT`. Treat it like a password: never commit it or paste it anywhere.
+Use a throwaway account, not your primary one.
 
-1. Create an app at <https://www.linkedin.com/developers/apps>.
-2. Under "Auth", add `http://localhost:3000/auth/linkedin/callback` as an authorized
-   redirect URL, and request the `openid`, `profile`, and `email` scopes (under
-   "Sign In with LinkedIn using OpenID Connect").
-3. Copy the Client ID and Client Secret into `.env` as `LINKEDIN_CLIENT_ID` /
-   `LINKEDIN_CLIENT_SECRET`.
-
-**To enable the Voyager (reverse-engineered) path** - only if you understand and accept
-the risk described in [Known limitations](#known-limitations):
-
-1. Log into LinkedIn in your browser.
-2. Open DevTools → Application (or Storage) tab → Cookies → `https://www.linkedin.com`.
-3. Find the cookie named `li_at` and copy its value.
-4. Put it in `.env` as `LINKEDIN_LI_AT`, and set `LIVE_MODE=true`.
-5. **Strongly recommended:** use a secondary/throwaway LinkedIn account for this, not
-   your primary one - see [Known limitations](#known-limitations).
-
-The value is a live session credential - treat it like a password. Never commit it,
-never paste it into a chat/issue/log, and rotate it (log out of that session) if it's
-ever exposed.
-
-### Frontend (optional demo UI)
+**Frontend (optional demo UI):**
 
 ```bash
 cd frontend
 npm install
-npm run dev   # http://localhost:5173, proxies /v1 and /auth to :3000
+npm run dev   # http://localhost:5173
 ```
 
-A single page: paste a profile URL, hit fetch, see the JSON. Requires the backend
-running locally on port 3000 (or update the proxy target in `vite.config.ts`).
+A single page: paste a profile URL, fetch, see the JSON.
 
-### Tests
-
-```bash
-cd backend
-npm test
-```
-
-Unit tests cover the parsing/normalization logic (`services/parser.ts`) against fixture
-JSON and HTML - no live calls are made in tests.
-
-## Deployment
-
-**Backend** deploys to [Render](https://render.com)'s free tier directly from GitHub -
-no Dockerfile needed, Render auto-detects Node.js from `package.json`.
-
-1. Push this repo to GitHub.
-2. In Render, "New +" → "Web Service" → connect the repo, root directory `backend`.
-3. Build command: `npm install && npm run build`. Start command: `npm start`.
-4. Add the env vars from `.env.example` under "Environment" (leave `LIVE_MODE=false`
-   unless you've deliberately decided otherwise).
-5. Deploy. Render gives you a free `https://<name>.onrender.com` URL.
-
-Note: Render's free tier sleeps after 15 minutes of inactivity and cold-starts (a few
-seconds' delay) on the next request - expected behavior, not a bug, if a reviewer hits
-it after it's been idle.
-
-**Frontend**, if you want it deployed too, is a static Vite build - the least setup is
-serving it from the same host as the backend (`vite build`, then serve `frontend/dist`
-as static files from Express), rather than standing up a separate Vercel/Netlify
-project. If you do want it separate, `vite build` + any static host works, pointed at
-the backend's deployed URL via an env var.
+**Tests:** `cd backend && npm test` - covers the parser against fixture data, no live
+calls.
 
 ## Known limitations
 
-- **This relies on techniques outside LinkedIn's supported API surface.** The
-  Voyager-based path (disabled by default) uses an undocumented internal API and is
-  against LinkedIn's Terms of Service. It exists here to demonstrate the
-  reverse-engineering approach, not as something intended to run continuously in
-  production.
-- **The Voyager endpoint this project targets may no longer return usable data.** Live
-  investigation during this project found LinkedIn has likely migrated profile-page
-  rendering to a server-driven UI / RSC response format - see
+- The Voyager path uses an undocumented internal API and is against LinkedIn's ToS -
+  included to demonstrate the reverse-engineering approach, not for production use.
+- That endpoint may no longer return usable data - see
   [Reverse-engineering findings](#reverse-engineering-findings).
-- **If you do enable `LIVE_MODE`, use a secondary account.** Sending non-browser
-  traffic to Voyager risks that account being flagged or banned - don't use an account
-  you depend on.
-- **`li_at` session cookies expire periodically** (LinkedIn rotates them). When the
-  session is rejected, `POST /v1/profile` returns `SESSION_EXPIRED` with a message
-  telling you to refresh `LINKEDIN_LI_AT`.
-- **Private or limited profiles won't return full data** regardless of path - LinkedIn
-  restricts what's visible to non-connections.
-- **The OAuth path can only ever return the logged-in user's own profile** - by design,
-  official LinkedIn OAuth does not support looking up arbitrary third-party profiles.
-- **No database, queue, or persistent cache** - the in-memory TTL cache resets on
-  restart. This was a deliberate scope decision, not an oversight; the take-home didn't
-  call for persistence.
+- `li_at` session cookies expire periodically; when rejected, the API returns
+  `SESSION_EXPIRED`.
+- Private/limited profiles won't return full data.
+- The OAuth path can only return the logged-in user's own profile, by design.
+- No database, queue, or persistent cache - in-memory cache resets on restart.
 
 ## Project structure
 
@@ -251,7 +166,7 @@ backend/
     services/linkedinClient.ts    # fixture path + gated Voyager path
     services/linkedinOAuth.ts     # Sign in with LinkedIn (OpenID Connect)
     services/parser.ts            # raw data -> response schema, normalization
-    types/schema.ts                # response + error types
+    types/schema.ts
     middleware/cache.ts           # in-memory TTL cache
     middleware/rateLimiter.ts     # concurrency cap + randomized delay
     config/env.ts
