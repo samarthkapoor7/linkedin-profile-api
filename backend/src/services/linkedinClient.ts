@@ -1,6 +1,4 @@
 import axios from "axios";
-import fs from "node:fs";
-import path from "node:path";
 import { env } from "../config/env";
 import { throttledLinkedInCall } from "../middleware/rateLimiter";
 import { ProfileApiError } from "../types/schema";
@@ -17,10 +15,9 @@ function publicIdFromUrl(url: string): string {
 }
 
 /**
- * Real Voyager auth headers, built as LinkedIn's own web client sends them.
- * li_at (session) + JSESSIONID (CSRF token, mirrored into x-li-lang/x-restli
- * headers) are both required - Voyager rejects requests missing the CSRF
- * header even with a valid session cookie.
+ * Auth headers as LinkedIn's own web client sends them. li_at (session) and
+ * a csrf-token matching JSESSIONID are both required - Voyager rejects
+ * requests missing the CSRF header even with a valid session cookie.
  */
 function buildVoyagerHeaders(): Record<string, string> {
   const csrfToken = `ajax:${Math.floor(Math.random() * 1e18)}`;
@@ -35,21 +32,14 @@ function buildVoyagerHeaders(): Record<string, string> {
 }
 
 /**
- * Fetches a profile via LinkedIn's internal Voyager API. DISABLED BY DEFAULT
- * (env.liveMode gates the caller). See README "Reverse-engineering findings"
- * for the full writeup, but the short version: live network capture during
- * this project showed LinkedIn has migrated profile-page rendering to a
- * server-driven UI / RSC flight-stream response
- * (flagship-web/rsc-action/actions/server-request?sduiid=...profile.fetch...),
- * not the classic REST-shaped voyager/api/identity/profiles/{id}/profileView
- * endpoint this function targets. That endpoint may be deprecated, gated
- * behind a different client version, or simply no longer used by the current
- * web app. This function is kept as a documented best-effort implementation
- * of the classic approach (confirmed auth header shape against a live
- * request, see README) rather than a verified-working one - treat it as a
- * starting point to adapt, not a known-good client.
+ * Fetches a profile via LinkedIn's internal Voyager API. See README
+ * "Reverse-engineering notes" - the classic profileView endpoint used here
+ * may be stale, since LinkedIn appears to have moved profile-page rendering
+ * to a server-driven UI response for at least some traffic. Kept as the
+ * best-effort implementation, auth header shape confirmed against a live
+ * request.
  */
-async function fetchFromVoyager(profileUrl: string): Promise<RawProfileData> {
+export async function fetchProfile(profileUrl: string): Promise<RawProfileData> {
   const publicId = publicIdFromUrl(profileUrl);
 
   return throttledLinkedInCall(async () => {
@@ -91,9 +81,7 @@ function translateVoyagerError(err: unknown): ProfileApiError {
 
 /**
  * Maps Voyager's normalized response graph (entities keyed by URN, with a
- * top-level "elements"/"included" array) into our RawProfileData shape.
- * This mapping is necessarily approximate without a captured real response
- * to verify field paths against - treat as a documented starting point.
+ * top-level "included" array) into our RawProfileData shape.
  */
 function mapVoyagerResponse(data: any): RawProfileData {
   const profile = data?.included?.find((e: any) => e.$type?.includes("Profile")) ?? {};
@@ -136,32 +124,4 @@ function mapVoyagerResponse(data: any): RawProfileData {
 function formatVoyagerDate(d: { month?: number; year?: number }): string {
   if (!d.year) return "";
   return d.month ? `${d.year}-${String(d.month).padStart(2, "0")}` : String(d.year);
-}
-
-const FIXTURES_DIR = path.join(__dirname, "..", "..", "tests", "fixtures");
-
-/**
- * Default data path: returns realistic fixture data keyed by public id, so
- * the API is fully runnable and testable without any live LinkedIn calls.
- */
-function fetchFromFixture(profileUrl: string): RawProfileData {
-  const publicId = publicIdFromUrl(profileUrl);
-  const fixturePath = path.join(FIXTURES_DIR, `${publicId}.json`);
-
-  if (!fs.existsSync(fixturePath)) {
-    throw new ProfileApiError(
-      "PROFILE_NOT_FOUND",
-      404,
-      `No fixture found for "${publicId}". LIVE_MODE is disabled, so only fixture profiles in backend/tests/fixtures are servable. See README for the list of demo profiles.`,
-    );
-  }
-
-  return JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
-}
-
-export async function fetchProfile(profileUrl: string): Promise<RawProfileData> {
-  if (env.liveMode) {
-    return fetchFromVoyager(profileUrl);
-  }
-  return fetchFromFixture(profileUrl);
 }
