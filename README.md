@@ -5,45 +5,45 @@ skills, etc.) for a LinkedIn profile.
 
 ## What this does, and how
 
-There's no official LinkedIn API for "look up any public profile by URL" - OAuth
-("Sign in with LinkedIn") only ever returns the profile of whoever just logged in, and
-the Partner/Marketing APIs require a business relationship with LinkedIn.
+LinkedIn doesn't have a real API for "look up any public profile by URL." OAuth
+("Sign in with LinkedIn") only gives you the profile of whoever just logged in. The
+Partner/Marketing APIs need a business relationship with LinkedIn and don't cover this
+either.
 
-The technique open-source projects like `linkedin-api` use instead is to call
-LinkedIn's internal **Voyager API** - the same endpoints its web client uses -
-authenticated with a browser session cookie (`li_at`). This isn't a supported
-integration: it's against LinkedIn's ToS, and LinkedIn actively bans accounts sending
-non-browser Voyager traffic.
+So the only way to actually do this is what `linkedin-api` and similar projects do:
+call LinkedIn's internal Voyager API directly - the same endpoints its own web client
+uses - using a browser session cookie (`li_at`) instead of a real login. Not a
+supported integration, it's against LinkedIn's ToS, and LinkedIn bans accounts that
+send Voyager traffic that doesn't look like a browser.
 
-Given that, this project ships two paths:
+Two paths here:
 
-- **`POST /v1/profile`** - accepts any `linkedin.com/in/...` URL, returns structured
-  JSON. By default (`LIVE_MODE=false`) this is served from fixture data, not a live
-  scrape - no LinkedIn traffic. Setting `LIVE_MODE=true` (with a real `LINKEDIN_LI_AT`)
-  switches it to the real Voyager client in `linkedinClient.ts` - written and
-  documented, but off unless deliberately enabled.
-- **`GET /auth/linkedin` → `GET /v1/profile/me`** - a real, live "Sign in with
-  LinkedIn" OAuth flow. Fully ToS-compliant, but only ever returns the logged-in
-  user's own profile, not arbitrary URLs.
+- **`POST /v1/profile`** - takes any `linkedin.com/in/...` URL, returns the JSON.
+  Default (`LIVE_MODE=false`) serves fixture data, no LinkedIn traffic at all. Flip
+  `LIVE_MODE=true` and set a real `LINKEDIN_LI_AT` and it uses the actual Voyager
+  client in `linkedinClient.ts` - it's off by default on purpose.
+- **`GET /auth/linkedin` → `GET /v1/profile/me`** - real OAuth login, fully within
+  ToS. Only gets you your own profile though, not arbitrary URLs.
 
-## Reverse-engineering findings
+## Reverse-engineering notes
 
-While investigating the Voyager approach, I captured live traffic from a logged-in
-session:
+Poked around with DevTools open on a logged-in session to see what's actually going on
+under the hood:
 
-- `voyager/api/me` is still live, standard JSON, authenticated via the `li_at` cookie
-  plus a `csrf-token` header matching the session's `JSESSIONID` - confirms the auth
-  pattern older Voyager scrapers use.
-- Profile pages themselves, though, no longer seem to hit the classic
-  `voyager/api/identity/profiles/{id}/profileView` REST endpoint. They instead fire
-  requests like `flagship-web/rsc-action/actions/server-request?sduiid=...profile.fetch`,
-  returning a **React Server Components flight-stream** - numbered component
-  references and hashed chunk IDs, not flat profile JSON. Extracting fields from that
-  would need an RSC flight-protocol decoder, out of scope here.
+- `voyager/api/me` still works, plain JSON, needs `li_at` cookie + a `csrf-token`
+  header that matches the session's `JSESSIONID`. Matches what the older scraper
+  writeups describe.
+- Profile pages are a different story now. Loading one doesn't hit the old
+  `voyager/api/identity/profiles/{id}/profileView` REST endpoint the classic scrapers
+  target - instead it fires something like
+  `flagship-web/rsc-action/actions/server-request?sduiid=...profile.fetch`, which comes
+  back as a React Server Components flight-stream (numbered refs + hashed chunk IDs),
+  not plain profile JSON. Pulling actual fields out of that means writing an RSC
+  flight-stream decoder first - bigger job than this exercise called for.
 
-`linkedinClient.ts`'s Voyager path reflects this: auth headers are confirmed correct
-against live traffic, but the endpoint it targets may no longer return usable data -
-it's a documented best-effort implementation, not a verified-working scraper.
+`linkedinClient.ts` still has the Voyager path written out - auth headers match what I
+saw in the real request - but the endpoint it hits is probably stale given the above.
+Leaving it in as-is rather than pretending it's confirmed working.
 
 ## API
 
@@ -177,6 +177,5 @@ backend/
 frontend/                         # optional demo UI (React + Vite)
   src/App.tsx
 README.md
-LICENSE
 .gitignore
 ```
