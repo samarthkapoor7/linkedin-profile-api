@@ -45,6 +45,7 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
           decorationId: "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-101",
         },
         timeout: 10_000,
+        maxRedirects: 0,
       });
       return mapVoyagerResponse(response.data);
     } catch (err) {
