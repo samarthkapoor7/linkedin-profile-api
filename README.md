@@ -107,6 +107,9 @@ paste it anywhere outside your own `.env`.
 npm run dev   # http://localhost:3000
 ```
 
+**Live demo:** https://linkedin-profile-api-ten.vercel.app (optional UI, calls the
+hosted API above - not required, just a nicer way to try it than curl).
+
 ## Known limitations
 
 - Uses an undocumented internal API and is against LinkedIn's Terms of Service - built
