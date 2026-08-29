@@ -58,6 +58,11 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
 function translateVoyagerError(err: unknown): ProfileApiError {
   if (axios.isAxiosError(err)) {
     const status = err.response?.status;
+    console.error(
+      "Voyager request failed:",
+      status,
+      JSON.stringify(err.response?.data)?.slice(0, 500),
+    );
     if (status === 401 || status === 403) {
       return new ProfileApiError(
         "SESSION_EXPIRED",
