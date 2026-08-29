@@ -40,6 +40,8 @@ interface ApiError {
   error: { code: string; message: string };
 }
 
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+
 export default function App() {
   const [url, setUrl] = useState("");
   const [profile, setProfile] = useState<LinkedInProfile | null>(null);
@@ -53,7 +55,7 @@ export default function App() {
     setProfile(null);
 
     try {
-      const res = await fetch("/v1/profile", {
+      const res = await fetch(`${API_BASE}/v1/profile`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url }),
