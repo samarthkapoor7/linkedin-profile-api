@@ -33,21 +33,27 @@ function buildVoyagerHeaders(): Record<string, string> {
 
 /**
  * Fetches a profile via LinkedIn's internal Voyager API. See README
- * "Reverse-engineering notes" - the classic profileView endpoint used here
- * may be stale, since LinkedIn appears to have moved profile-page rendering
- * to a server-driven UI response for at least some traffic. Kept as the
- * best-effort implementation, auth header shape confirmed against a live
- * request.
+ * "Reverse-engineering notes" - the classic profileView endpoint (REST,
+ * /identity/profiles/{id}/profileView) is confirmed dead (410 Gone) as of
+ * this project. This uses the newer "dash" identity endpoint instead, which
+ * still returns normalized Voyager JSON rather than the SDUI/protobuf
+ * format the profile page's own UI now renders through.
  */
 export async function fetchProfile(profileUrl: string): Promise<RawProfileData> {
   const publicId = publicIdFromUrl(profileUrl);
 
   return throttledLinkedInCall(async () => {
     try {
-      const response = await axios.get(
-        `${VOYAGER_BASE}/identity/profiles/${publicId}/profileView`,
-        { headers: buildVoyagerHeaders(), timeout: 10_000 },
-      );
+      const response = await axios.get(`${VOYAGER_BASE}/identity/dash/profiles`, {
+        headers: buildVoyagerHeaders(),
+        params: {
+          q: "memberIdentity",
+          memberIdentity: publicId,
+          decorationId: "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-101",
+        },
+        timeout: 10_000,
+      });
+      console.log("Voyager dash/profiles response:", JSON.stringify(response.data)?.slice(0, 2000));
       return mapVoyagerResponse(response.data);
     } catch (err) {
       throw translateVoyagerError(err);
@@ -85,6 +91,17 @@ function translateVoyagerError(err: unknown): ProfileApiError {
 }
 
 /**
+ * Extracts a plain string from a Voyager field that may be either a flat
+ * string or a { text, attributes } rich-text object, depending on which
+ * Voyager surface returned it.
+ */
+function textOf(value: any): string | null {
+  if (typeof value === "string") return value;
+  if (value?.text) return value.text;
+  return null;
+}
+
+/**
  * Maps Voyager's normalized response graph (entities keyed by URN, with a
  * top-level "included" array) into our RawProfileData shape.
  */
@@ -94,12 +111,19 @@ function mapVoyagerResponse(data: any): RawProfileData {
   const education = data?.included?.filter((e: any) => e.$type?.includes("Education")) ?? [];
   const skills = data?.included?.filter((e: any) => e.$type?.includes("Skill")) ?? [];
   const certifications = data?.included?.filter((e: any) => e.$type?.includes("Certification")) ?? [];
+  const geoEntities = data?.included?.filter((e: any) => e.$type?.includes("Geo")) ?? [];
+
+  const location =
+    textOf(profile.geoLocation) ??
+    geoEntities.find((g: any) => g.entityUrn === profile.geoLocation?.geoUrn)?.defaultLocalizedName ??
+    profile.geoLocationName ??
+    null;
 
   return {
     name: [profile.firstName, profile.lastName].filter(Boolean).join(" "),
-    headline: profile.headline ?? null,
-    location: profile.geoLocationName ?? null,
-    about: profile.summary ?? null,
+    headline: textOf(profile.headline),
+    location,
+    about: textOf(profile.summary),
     profileImageUrl: profile.profilePicture?.displayImageReference?.rootUrl ?? null,
     experience: positions.map((p: any) => ({
       title: p.title ?? "",
