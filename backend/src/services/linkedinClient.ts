@@ -53,8 +53,14 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
         },
         timeout: 10_000,
       });
-      return mapVoyagerResponse(response.data);
+      try {
+        return mapVoyagerResponse(response.data);
+      } catch (mapErr) {
+        console.error("Failed to map Voyager response:", mapErr);
+        throw new ProfileApiError("UPSTREAM_ERROR", 502, "Received an unexpected response shape from LinkedIn.");
+      }
     } catch (err) {
+      if (err instanceof ProfileApiError) throw err;
       throw translateVoyagerError(err);
     }
   });
