@@ -53,7 +53,6 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
         },
         timeout: 10_000,
       });
-      console.log("Voyager dash/profiles response:", JSON.stringify(response.data)?.slice(0, 2000));
       return mapVoyagerResponse(response.data);
     } catch (err) {
       throw translateVoyagerError(err);
@@ -95,10 +94,48 @@ function translateVoyagerError(err: unknown): ProfileApiError {
  * string or a { text, attributes } rich-text object, depending on which
  * Voyager surface returned it.
  */
+/**
+ * The FullProfileWithEntities-101 decoration doesn't appear to include a
+ * profilePicture field directly (confirmed absent in a live response) -
+ * these are the field paths used by other Voyager decorations, tried in
+ * order in case a future response shape includes one of them.
+ */
+function profileImageOf(profile: any): string | null {
+  return (
+    profile.profilePicture?.displayImageReference?.vectorImage?.rootUrl ??
+    profile.profilePicture?.displayImageReference?.rootUrl ??
+    profile.profilePicture?.rootUrl ??
+    profile.displayPictureUrl ??
+    null
+  );
+}
+
+const HTML_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#39);/g, (m) => HTML_ENTITIES[m] ?? m);
+}
+
 function textOf(value: any): string | null {
-  if (typeof value === "string") return value;
-  if (value?.text) return value.text;
-  return null;
+  const raw = typeof value === "string" ? value : value?.text;
+  return typeof raw === "string" ? decodeHtmlEntities(raw) : null;
+}
+
+/**
+ * The "included" array mixes real entities (Position, Education, ...) with
+ * collection-wrapper objects (CollectionResponse/CollectionMetadata, used to
+ * paginate/group those entities) whose $type also happens to match a loose
+ * substring filter. Wrappers carry $recipeTypes/paging and no real fields,
+ * so excluding anything with $recipeTypes keeps only the actual entities.
+ */
+function entitiesOfType(included: any[], typeSubstring: string): any[] {
+  return included.filter((e) => e.$type?.includes(typeSubstring) && !e.$recipeTypes);
 }
 
 /**
@@ -106,12 +143,13 @@ function textOf(value: any): string | null {
  * top-level "included" array) into our RawProfileData shape.
  */
 function mapVoyagerResponse(data: any): RawProfileData {
-  const profile = data?.included?.find((e: any) => e.$type?.includes("Profile")) ?? {};
-  const positions = data?.included?.filter((e: any) => e.$type?.includes("Position")) ?? [];
-  const education = data?.included?.filter((e: any) => e.$type?.includes("Education")) ?? [];
-  const skills = data?.included?.filter((e: any) => e.$type?.includes("Skill")) ?? [];
-  const certifications = data?.included?.filter((e: any) => e.$type?.includes("Certification")) ?? [];
-  const geoEntities = data?.included?.filter((e: any) => e.$type?.includes("Geo")) ?? [];
+  const included = data?.included ?? [];
+  const profile = included.find((e: any) => e.$type?.includes("Profile") && !e.$recipeTypes) ?? {};
+  const positions = entitiesOfType(included, "Position");
+  const education = entitiesOfType(included, "Education");
+  const skills = entitiesOfType(included, "Skill");
+  const certifications = entitiesOfType(included, "Certification");
+  const geoEntities = entitiesOfType(included, "Geo");
 
   const location =
     textOf(profile.geoLocation) ??
@@ -124,14 +162,14 @@ function mapVoyagerResponse(data: any): RawProfileData {
     headline: textOf(profile.headline),
     location,
     about: textOf(profile.summary),
-    profileImageUrl: profile.profilePicture?.displayImageReference?.rootUrl ?? null,
+    profileImageUrl: profileImageOf(profile),
     experience: positions.map((p: any) => ({
       title: p.title ?? "",
       company: p.companyName ?? "",
       location: p.locationName ?? null,
       startDate: p.dateRange?.start ? formatVoyagerDate(p.dateRange.start) : null,
       endDate: p.dateRange?.end ? formatVoyagerDate(p.dateRange.end) : null,
-      description: p.description ?? null,
+      description: textOf(p.description),
     })),
     education: education.map((e: any) => ({
       school: e.schoolName ?? "",
