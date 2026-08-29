@@ -21,23 +21,11 @@ Voyager under the hood with the session cookie in `LINKEDIN_LI_AT`.
 
 ## Reverse-engineering notes
 
-Poked around with DevTools open on a logged-in session to see what's actually going on
-under the hood:
-
-- `voyager/api/me` still works, plain JSON, needs `li_at` cookie + a `csrf-token`
-  header that matches the session's `JSESSIONID`. Matches what the older scraper
-  writeups describe.
-- Profile pages are a different story now. Loading one doesn't hit the old
-  `voyager/api/identity/profiles/{id}/profileView` REST endpoint the classic scrapers
-  target - instead it fires something like
-  `flagship-web/rsc-action/actions/server-request?sduiid=...profile.fetch`, which comes
-  back as a React Server Components flight-stream (numbered refs + hashed chunk IDs),
-  not plain profile JSON. Pulling actual fields out of that means writing an RSC
-  flight-stream decoder first.
-
-`linkedinClient.ts` calls the classic `profileView` endpoint - auth headers match what
-I saw in the real request - but per the above, that endpoint may be stale for current
-profile pages. Documented here rather than pretending it's guaranteed to work.
+Used `voyager/api/identity/dash/profiles` with the `FullProfileWithEntities-101`
+decoration - confirmed live against a real session, returns name, headline, experience,
+education, skills, and certifications as normalized JSON. LinkedIn rate-limits this
+endpoint under repeated calls (302 redirect instead of data); space out requests if you
+hit that.
 
 ## API
 
@@ -123,8 +111,9 @@ npm run dev   # http://localhost:3000
 
 - Uses an undocumented internal API and is against LinkedIn's Terms of Service - built
   for this exercise, not something to run continuously in production.
-- The `profileView` endpoint this project targets may no longer return usable data on
-  current LinkedIn - see [Reverse-engineering notes](#reverse-engineering-notes).
+- LinkedIn rate-limits this endpoint after repeated calls (returns a redirect instead
+  of data). Space out requests if you hit this. See
+  [Reverse-engineering notes](#reverse-engineering-notes).
 - `li_at` session cookies expire periodically; when rejected, the API returns
   `SESSION_EXPIRED` and you'll need a fresh cookie value.
 - Private/limited profiles won't return full data.

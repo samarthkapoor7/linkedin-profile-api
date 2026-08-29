@@ -19,7 +19,7 @@ function publicIdFromUrl(url: string): string {
  * a csrf-token matching JSESSIONID are both required - Voyager rejects
  * requests missing the CSRF header even with a valid session cookie.
  */
-function buildVoyagerHeaders(): Record<string, string> {
+function buildVoyagerHeaders(publicId: string): Record<string, string> {
   const csrfToken = `ajax:${Math.floor(Math.random() * 1e18)}`;
   return {
     cookie: `li_at=${env.linkedinLiAt}; JSESSIONID="${csrfToken}"`,
@@ -28,24 +28,17 @@ function buildVoyagerHeaders(): Record<string, string> {
     accept: "application/vnd.linkedin.normalized+json+2.1",
     "user-agent":
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    referer: `https://www.linkedin.com/in/${publicId}/`,
   };
 }
 
-/**
- * Fetches a profile via LinkedIn's internal Voyager API. See README
- * "Reverse-engineering notes" - the classic profileView endpoint (REST,
- * /identity/profiles/{id}/profileView) is confirmed dead (410 Gone) as of
- * this project. This uses the newer "dash" identity endpoint instead, which
- * still returns normalized Voyager JSON rather than the SDUI/protobuf
- * format the profile page's own UI now renders through.
- */
 export async function fetchProfile(profileUrl: string): Promise<RawProfileData> {
   const publicId = publicIdFromUrl(profileUrl);
 
   return throttledLinkedInCall(async () => {
     try {
       const response = await axios.get(`${VOYAGER_BASE}/identity/dash/profiles`, {
-        headers: buildVoyagerHeaders(),
+        headers: buildVoyagerHeaders(publicId),
         params: {
           q: "memberIdentity",
           memberIdentity: publicId,
@@ -53,14 +46,8 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
         },
         timeout: 10_000,
       });
-      try {
-        return mapVoyagerResponse(response.data);
-      } catch (mapErr) {
-        console.error("Failed to map Voyager response:", mapErr);
-        throw new ProfileApiError("UPSTREAM_ERROR", 502, "Received an unexpected response shape from LinkedIn.");
-      }
+      return mapVoyagerResponse(response.data);
     } catch (err) {
-      if (err instanceof ProfileApiError) throw err;
       throw translateVoyagerError(err);
     }
   });
@@ -69,12 +56,7 @@ export async function fetchProfile(profileUrl: string): Promise<RawProfileData> 
 function translateVoyagerError(err: unknown): ProfileApiError {
   if (axios.isAxiosError(err)) {
     const status = err.response?.status;
-    console.error(
-      "Voyager request failed:",
-      status,
-      JSON.stringify(err.response?.data)?.slice(0, 500),
-    );
-    if (status === 401 || status === 403) {
+    if (status === 401 || status === 403 || status === 302) {
       return new ProfileApiError(
         "SESSION_EXPIRED",
         401,
@@ -97,21 +79,13 @@ function translateVoyagerError(err: unknown): ProfileApiError {
 
 /**
  * Extracts a plain string from a Voyager field that may be either a flat
- * string or a { text, attributes } rich-text object, depending on which
- * Voyager surface returned it.
- */
-/**
- * The FullProfileWithEntities-101 decoration doesn't appear to include a
- * profilePicture field directly (confirmed absent in a live response) -
- * these are the field paths used by other Voyager decorations, tried in
- * order in case a future response shape includes one of them.
+ * string or a { text, attributes } rich-text object.
  */
 function profileImageOf(profile: any): string | null {
   return (
     profile.profilePicture?.displayImageReference?.vectorImage?.rootUrl ??
     profile.profilePicture?.displayImageReference?.rootUrl ??
     profile.profilePicture?.rootUrl ??
-    profile.displayPictureUrl ??
     null
   );
 }
@@ -135,19 +109,14 @@ function textOf(value: any): string | null {
 
 /**
  * The "included" array mixes real entities (Position, Education, ...) with
- * collection-wrapper objects (CollectionResponse/CollectionMetadata, used to
- * paginate/group those entities) whose $type also happens to match a loose
- * substring filter. Wrappers carry $recipeTypes/paging and no real fields,
+ * collection-wrapper objects (paging/grouping) whose $type also matches a
+ * loose substring filter. Wrappers carry $recipeTypes and no real fields,
  * so excluding anything with $recipeTypes keeps only the actual entities.
  */
 function entitiesOfType(included: any[], typeSubstring: string): any[] {
   return included.filter((e) => e.$type?.includes(typeSubstring) && !e.$recipeTypes);
 }
 
-/**
- * Maps Voyager's normalized response graph (entities keyed by URN, with a
- * top-level "included" array) into our RawProfileData shape.
- */
 function mapVoyagerResponse(data: any): RawProfileData {
   const included = data?.included ?? [];
   const profile = included.find((e: any) => e.$type?.includes("Profile") && !e.$recipeTypes) ?? {};
@@ -160,7 +129,6 @@ function mapVoyagerResponse(data: any): RawProfileData {
   const location =
     textOf(profile.geoLocation) ??
     geoEntities.find((g: any) => g.entityUrn === profile.geoLocation?.geoUrn)?.defaultLocalizedName ??
-    profile.geoLocationName ??
     null;
 
   return {
